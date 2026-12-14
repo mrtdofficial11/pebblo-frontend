@@ -1,0 +1,72 @@
+# One Caddy in front of everything. Domains come from the environment (see pebblo-backend/deploy/.env.example).
+# - APP_DOMAIN: the web app (static files from the image).
+# - API_DOMAIN: the API.
+# - Every other host: published sites (<name>.SITES_DOMAIN and customers' own domains). Certificates are
+#   issued on demand, only for hosts the API says are live sites (/internal/tls-allowed).
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		ask http://api:4000/internal/tls-allowed
+	}
+}
+
+(security) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+(to_api) {
+	# Never expose internal endpoints on a public address.
+	@internal path /internal/*
+	respond @internal 404
+	reverse_proxy api:4000 {
+		header_up X-Request-Id {http.request.uuid}
+		health_uri /health/ready
+		health_interval 10s
+		lb_try_duration 5s
+	}
+}
+
+{$APP_DOMAIN} {
+	import security
+	encode zstd gzip
+	root * /srv/app
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@html path / /index.html
+	header @html Cache-Control "no-cache"
+	header X-Frame-Options DENY
+	# Content-Security-Policy. The builder preview is an iframe built from the page itself (srcdoc), and browsers
+	# apply this policy to it too, so scripts, styles and requests must stay open enough for the apps people build
+	# (inline scripts, CDNs, any https API). It still blocks plugins (object/embed), <base> hijacking, plain-http
+	# loads, other sites framing the app, and forms posting to non-https addresses. A strict script policy needs the
+	# preview on its own address first. `vite preview` sends the same header (vite.config.ts reads it from
+	# here), so the end-to-end tests run under it.
+	header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self' https: wss:; frame-src 'self' https: blob: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' https:; frame-ancestors 'none'; upgrade-insecure-requests"
+	try_files {path} /index.html
+	file_server
+}
+
+{$API_DOMAIN} {
+	import security
+	encode zstd gzip
+	import to_api
+}
+
+# Published sites, on any other host.
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	import to_api
+}
+
+# Plain HTTP for sites redirects to HTTPS (Caddy does this for the named domains itself).
+http:// {
+	redir https://{host}{uri} 308
+}
