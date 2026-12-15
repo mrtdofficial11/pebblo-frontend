@@ -1,6 +1,7 @@
 # One Caddy in front of everything. Domains come from the environment (see pebblo-backend/deploy/.env.example).
 # - APP_DOMAIN: the web app (static files from the image).
 # - API_DOMAIN: the API.
+# - ADMIN_DOMAIN: the admin console (the pebblo-console container, which sets its own strict headers).
 # - Every other host: published sites (<name>.SITES_DOMAIN and customers' own domains). Certificates are
 #   issued on demand, only for hosts the API says are live sites (/internal/tls-allowed).
 {
@@ -55,6 +56,13 @@
 	import security
 	encode zstd gzip
 	import to_api
+}
+
+{$ADMIN_DOMAIN} {
+	import security
+	# Never cached, never indexed. The console's own Caddy adds the content policy (only the API may be called).
+	header X-Robots-Tag "noindex, nofollow"
+	reverse_proxy admin:80
 }
 
 # Published sites, on any other host.
